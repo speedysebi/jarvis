@@ -10,6 +10,8 @@ Stanford) so it runs on this PC's **AMD Radeon AI PRO R9700** GPU, then show the
 - GPU: AMD Radeon AI PRO R9700 — RDNA4, LLVM target `gfx1201`, **32 GB VRAM**
 - Inference engine: **Ollama** with its bundled ROCm runtime (no separate full ROCm install needed)
 - Main model: `qwen3.5:27b` (~17 GB, fits fully in VRAM). Starter model `qwen3.5:2b` is pulled too.
+- Optional Swift model: `hf.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF:IQ3_XXS`.
+  Its ~56.5 GB download needs a fast SSD and at least 60 GB free. See `USAGE.md`.
 
 ## Ground rules
 
@@ -47,6 +49,12 @@ WITH_GUI=1 ./setup.sh gui   # optional: Node.js 22 for `jarvis gui`
 ./setup.sh verify        # GPU offload check, jarvis doctor, end-to-end test
 ```
 
+If the user requests the linked Swift Qwen4 model, run `./setup.sh swift` after the Ollama and
+OpenJarvis phases, then `./setup.sh verify`. For a new machine, `WITH_SWIFT=1 ./setup.sh` selects
+it during the full install. Don't download the 114 GB original BF16 files onto a single R9700.
+The GGUF has two shards: model weights on GPU and a large n-gram table mapped from SSD. If Ollama
+can't import or run it, follow the llama.cpp fallback in `USAGE.md` and report the actual error.
+
 Or all at once: `./setup.sh` (add `WITH_GUI=1` for the GUI).
 
 ### Options
@@ -54,12 +62,16 @@ Or all at once: `./setup.sh` (add `WITH_GUI=1` for the GUI).
 - To install from the user's own **fork** of OpenJarvis instead of upstream:
   `OPENJARVIS_REPO_URL=https://github.com/<user>/OpenJarvis.git ./setup.sh openjarvis`
 - Different model: `JARVIS_MODEL=qwen3.5:9b ./setup.sh model` (faster, less capable).
+- Swift tier: `SWIFT_MODEL=hf.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF:IQ3_S ./setup.sh swift`
+  (~57.6 GB disk, higher quality and slightly more VRAM use).
 
 ## Done means
 
 `./setup.sh verify` ends with **All checks passed**, in particular:
 
 1. `ollama ps` shows the model at `100% GPU`.
+   For Swift, a CPU/GPU split may be normal because its n-gram table is memory-mapped from SSD;
+   confirm the model weights are GPU offloaded and responses work.
 2. `jarvis doctor` reports no errors. (The Rust native extension builds in the background after
    install and can take 5–15 minutes; re-run `jarvis doctor` until it's done. Log:
    `~/.openjarvis/.state/bg-orchestrator.log`.)

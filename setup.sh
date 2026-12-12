@@ -3,19 +3,24 @@
 #
 # Usage:
 #   ./setup.sh            # run every phase in order (same as: ./setup.sh all)
-#   ./setup.sh <phase>    # run one phase: preflight | gpu | ollama | openjarvis | model | gui | verify
+#   ./setup.sh <phase>    # run one phase: preflight | gpu | ollama | openjarvis | model | swift | gui | verify
 #
 # Environment overrides:
 #   OPENJARVIS_REPO_URL   OpenJarvis git repo to install (default: upstream). Set to your fork if you have one.
 #   JARVIS_MODEL          Main model to pull and make default (default: qwen3.5:27b, ~17 GB, fits in 32 GB VRAM)
 #   WITH_GUI=1            Also run the gui phase (installs Node.js 22 for `jarvis gui`)
+#   WITH_SWIFT=1          Pull Swift Qwen4 as the default instead of qwen3.5:27b
+#   SWIFT_MODEL           HF GGUF Ollama model (default: IQ3_XXS, ~56.5 GB disk)
 #
 # Safe to re-run: every phase checks what is already done.
 
 set -euo pipefail
 
 OPENJARVIS_REPO_URL="${OPENJARVIS_REPO_URL:-https://github.com/open-jarvis/OpenJarvis.git}"
+JARVIS_MODEL_EXPLICIT="${JARVIS_MODEL:-}"
 JARVIS_MODEL="${JARVIS_MODEL:-qwen3.5:27b}"
+SWIFT_MODEL="${SWIFT_MODEL:-hf.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF:IQ3_XXS}"
+if [[ "${WITH_SWIFT:-0}" == "1" && -z "$JARVIS_MODEL_EXPLICIT" ]]; then JARVIS_MODEL="$SWIFT_MODEL"; fi
 OPENJARVIS_HOME="${OPENJARVIS_HOME:-$HOME/.openjarvis}"
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
@@ -163,10 +168,27 @@ for section in ("engine", "intelligence"):
         doc.add(section, tomlkit.table())
 doc["engine"]["default"] = "ollama"
 doc["intelligence"]["default_model"] = sys.argv[1]
+doc["intelligence"]["preferred_engine"] = "ollama"
 path.write_text(tomlkit.dumps(doc), encoding="utf-8")
 print(f"updated {path} (backup: {path.with_suffix('.toml.bak')})")
 PYEOF
     ok "Default model: $JARVIS_MODEL"
+}
+
+# ---------------------------------------------------------------------------
+phase_swift() {
+    info "Swift Qwen4-35B-A3B (UkisAI GSQ-RCO GGUF)"
+    # The published BF16 repository is ~114 GB. The two-shard IQ3_XXS GGUF
+    # uses ~56.5 GB on disk and ~14 GB of weights on the GPU; the n-gram shard
+    # is memory-mapped from SSD. Keep this opt-in because of download size.
+    local free_gb
+    free_gb="$(df -BG --output=avail "$HOME" | tail -1 | tr -dc '0-9')"
+    if ! ollama list 2>/dev/null | awk 'NR>1{print $1}' | grep -Fqx "$SWIFT_MODEL"; then
+        (( free_gb >= 60 )) || fail "Swift needs about 57 GB free for its GGUF shards (plus room for cache); only ${free_gb} GB available."
+    fi
+    JARVIS_MODEL="$SWIFT_MODEL" phase_model
+    info "Check GPU offload with: ollama run '$SWIFT_MODEL' 'Say hello'; ollama ps"
+    info "If Ollama cannot load the split GGUF, use the llama.cpp route in USAGE.md."
 }
 
 # ---------------------------------------------------------------------------
@@ -189,6 +211,19 @@ phase_verify() {
     info "Verifying"
     local rc=0
 
+    # A separate `./setup.sh verify` should check the model selected by the
+    # previous model/swift phase, unless the caller explicitly requested one.
+    if [[ -z "$JARVIS_MODEL_EXPLICIT" && -x "$OPENJARVIS_HOME/.venv/bin/python" ]]; then
+        local configured_model
+        configured_model="$("$OPENJARVIS_HOME/.venv/bin/python" - "$OPENJARVIS_HOME/config.toml" <<'PYEOF'
+import pathlib, sys, tomllib
+p = pathlib.Path(sys.argv[1])
+print(tomllib.loads(p.read_text()).get('intelligence', {}).get('default_model', '') if p.exists() else '')
+PYEOF
+)"
+        [[ -z "$configured_model" ]] || JARVIS_MODEL="$configured_model"
+    fi
+
     command -v jarvis >/dev/null 2>&1 && ok "jarvis on PATH" || { warn "jarvis not on PATH (open a new terminal)"; rc=1; }
     curl -fsS http://localhost:11434/api/tags >/dev/null 2>&1 && ok "ollama up" || { warn "ollama not responding"; rc=1; }
     ollama list 2>/dev/null | awk 'NR>1{print $1}' | grep -qx "$JARVIS_MODEL" \
@@ -199,7 +234,9 @@ phase_verify() {
         local proc
         proc="$(ollama ps 2>/dev/null | awk 'NR>1' | grep -F "$JARVIS_MODEL" || true)"
         echo "    $proc"
-        if grep -q 'GPU' <<<"$proc" && ! grep -q 'CPU' <<<"$proc"; then
+        if grep -q 'GPU' <<<"$proc" && [[ "$JARVIS_MODEL" == *Swift-Qwen4* ]]; then
+            ok "Swift model uses the GPU (its n-gram table may remain on SSD/CPU)"
+        elif grep -q 'GPU' <<<"$proc" && ! grep -q 'CPU' <<<"$proc"; then
             ok "model is running on the GPU"
         else
             warn "model is NOT fully on the GPU. See AGENTS.md -> Troubleshooting -> 'Model runs on CPU'."
@@ -228,13 +265,13 @@ main() {
             phase_gpu
             phase_ollama
             phase_openjarvis
-            phase_model
+            if [[ "${WITH_SWIFT:-0}" == "1" ]]; then phase_swift; else phase_model; fi
             [[ "${WITH_GUI:-0}" == "1" ]] && phase_gui
             phase_verify
             ;;
-        preflight|gpu|ollama|openjarvis|model|gui|verify) "phase_$phase" ;;
+        preflight|gpu|ollama|openjarvis|model|swift|gui|verify) "phase_$phase" ;;
         -h|--help|help) sed -n '2,14p' "$0" ;;
-        *) fail "Unknown phase '$phase'. Use: all | preflight | gpu | ollama | openjarvis | model | gui | verify" ;;
+        *) fail "Unknown phase '$phase'. Use: all | preflight | gpu | ollama | openjarvis | model | swift | gui | verify" ;;
     esac
 }
 

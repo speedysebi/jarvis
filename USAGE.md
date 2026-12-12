@@ -30,6 +30,42 @@ Rough guide for 32 GB VRAM:
 | `qwen3.5:9b` | ~6 GB | fast | everyday chat |
 | `qwen3.5:27b` | ~17 GB | good | default here — best quality that fits fully on the GPU |
 
+### Swift Qwen4-35B-A3B (optional)
+
+The [original model](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B) is 114 GB BF16 and
+cannot fit in one 32 GB R9700. This repo uses the creator's
+[GSQ-RCO GGUF](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF), `IQ3_XXS`:
+about 56.5 GB on SSD, with about 14 GB of model weights on GPU. The ~41 GB n-gram shard is
+memory-mapped from SSD, so use a fast SSD and leave room for context and other workloads.
+
+```bash
+./setup.sh swift             # pull from Hugging Face into Ollama; make OpenJarvis default
+./setup.sh verify            # check the model and GPU offload
+jarvis ask "Explain this code" # uses the configured Swift model
+```
+
+For the higher-quality `IQ3_S` tier (~57.6 GB disk, ~15 GB GPU weights), set
+`SWIFT_MODEL=hf.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF:IQ3_S ./setup.sh swift`.
+These sizes come from the publisher's model card. They don't guarantee Ollama will load the
+split GGUF on your installed Ollama version; check the actual `ollama run` and `ollama ps` output.
+The creator recommends `xhigh` reasoning effort; Ollama may not expose every llama.cpp option.
+
+If Ollama rejects the split model, use a current GPU-enabled `llama-server` build with Qwen4
+support. The creator's tested command is:
+
+```bash
+llama-server -hf ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF:IQ3_XXS \
+  --host 127.0.0.1 --port 8080 --jinja -fa on -ngl 99 -c 32768 \
+  --reasoning-effort xhigh
+```
+
+Then set `[engine] default = "llamacpp"`, `[engine.llamacpp] host = "http://127.0.0.1:8080"`,
+and `[intelligence] default_model` to the model ID returned by
+`curl http://127.0.0.1:8080/v1/models` in `~/.openjarvis/config.toml`. Build llama.cpp with
+ROCm/HIP for the R9700; a CPU-only build won't use the card. Keep Ollama available for the
+small starter model. The [OpenJarvis engine docs](https://open-jarvis.github.io/OpenJarvis/architecture/engine/)
+describe its llama.cpp connection.
+
 ## Presets (what kind of assistant)
 
 ```bash
